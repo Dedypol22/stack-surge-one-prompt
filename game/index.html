@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>STACK SURGE</title>
+    <style>
+        body { margin: 0; background: #050505; color: #fff; font-family: sans-serif; overflow: hidden; touch-action: none; }
+        canvas { display: block; width: 100vw; height: 100vh; object-fit: contain; background: #000; }
+    </style>
+</head>
+<body>
+    <canvas id="game"></canvas>
+    <script>
+        const canvas = document.getElementById('game');
+        const ctx = canvas.getContext('2d');
+        const W = 1080;
+        const H = 1920;
+        canvas.width = W;
+        canvas.height = H;
+
+        let state = 'START'; 
+        let score = 0;
+        let height = 0;
+        let best = 0;
+        
+        const BLOCK_HEIGHT = 100;
+        const MARGIN_BOTTOM = 300;
+        const INITIAL_WIDTH = 700;
+        
+        let blocks = [];
+        let movingBlock = null;
+        let cameraY = 0;
+        let targetCameraY = 0;
+        let hue = 200;
+        let perfectFlash = 0;
+
+        const params = new URLSearchParams(window.location.search);
+        const isDemo = params.get('demo') === '1';
+
+        class Block {
+            constructor(x, y, w, h, hue, isMoving = false) {
+                this.x = x;
+                this.y = y;
+                this.w = w;
+                this.h = h;
+                this.hue = hue;
+                this.isMoving = isMoving;
+                this.dir = 1;
+                this.speed = 10 + Math.min(height * 0.5, 20);
+            }
+            update() {
+                if (this.isMoving) {
+                    this.x += this.dir * this.speed;
+                    if (this.x <= 0 || this.x + this.w >= W) {
+                        this.dir *= -1;
+                        this.x = Math.max(0, Math.min(W - this.w, this.x));
+                    }
+                }
+            }
+            draw() {
+                ctx.save();
+                ctx.shadowBlur = 30;
+                ctx.shadowColor = `hsla(${this.hue}, 100%, 50%, 0.8)`;
+                ctx.fillStyle = `hsl(${this.hue}, 80%, 40%)`;
+                ctx.fillRect(this.x, this.y - cameraY, this.w, this.h);
+                ctx.strokeStyle = `hsl(${this.hue}, 100%, 70%)`;
+                ctx.lineWidth = 6;
+                ctx.strokeRect(this.x, this.y - cameraY, this.w, this.h);
+                
+                // Bevel effect
+                ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - cameraY + this.h);
+                ctx.lineTo(this.x, this.y - cameraY);
+                ctx.lineTo(this.x + this.w, this.y - cameraY);
+                ctx.stroke();
+                
+                ctx.restore();
+            }
+        }
+
+        function init() {
+            blocks = [new Block((W - INITIAL_WIDTH) / 2, H - MARGIN_BOTTOM - BLOCK_HEIGHT, INITIAL_WIDTH, BLOCK_HEIGHT, 200)];
+            score = 0;
+            height = 0;
+            cameraY = 0;
+            targetCameraY = 0;
+            hue = 200;
+            spawnMoving();
+            state = 'PLAY';
+        }
+
+        function spawnMoving() {
+            const last = blocks[blocks.length - 1];
+            movingBlock = new Block(0, last.y - BLOCK_HEIGHT, last.w, BLOCK_HEIGHT, hue, true);
+            // Sisi spawn deterministik (selang-seling per lantai) agar
+            // capture demo dapat diulang persis sama — tanpa Math.random.
+            if (height % 2 === 1) {
+                movingBlock.x = W - movingBlock.w;
+                movingBlock.dir = -1;
+            }
+            hue = (hue + 15) % 360;
+        }
+
+        function drop() {
+            if (state !== 'PLAY') {
+                if (state === 'START' || state === 'GAMEOVER') init();
+                return;
+            }
+
+            const last = blocks[blocks.length - 1];
+            const diff = movingBlock.x - last.x;
+            const tolerance = 20;
+
+            if (Math.abs(diff) < tolerance) {
+                movingBlock.x = last.x;
+                movingBlock.w = last.w;
+                score += 10;
+                perfectFlash = 12;
+                movingBlock.w = Math.min(INITIAL_WIDTH, movingBlock.w + 15);
+            } else {
+                if (diff > 0) {
+                    movingBlock.w -= diff;
+                } else {
+                    movingBlock.w += diff;
+                    movingBlock.x = last.x;
+                }
+            }
+
+            if (movingBlock.w <= 10) {
+                state = 'GAMEOVER';
+                if (height > best) best = height;
+                return;
+            }
+
+            movingBlock.isMoving = false;
+            blocks.push(movingBlock);
+            height++;
+            score += 1;
+            if (height > best) best = height;
+            
+            // Kamera: target negatif karena draw memakai (y - cameraY);
+            // puncak menara dipin di y=700 agar blok meluncur tetap terlihat.
+            targetCameraY = -Math.max(0, height * BLOCK_HEIGHT - 820);
+
+            spawnMoving();
+        }
+
+        function update() {
+            if (state === 'PLAY') {
+                movingBlock.update();
+                cameraY += (targetCameraY - cameraY) * 0.1;
+                if (perfectFlash > 0) perfectFlash--;
+
+                if (isDemo) {
+                    // Driver demo deterministik: pola offset kecil berulang
+                    // (kebanyakan PERFECT, satu potongan 25px tiap 14 lantai).
+                    // Drop hanya setelah blok meluncur minimal 55 frame dan
+                    // melintasi target; x di-snap ke target agar menara hasil
+                    // capture sama persis berapa pun frame rate-nya.
+                    const last = blocks[blocks.length - 1];
+                    const offsets = [0, 0, 15, 0, -10, 0, 5, 0, 0, 25, 0, 0, -5, 0];
+                    const targetOffset = offsets[height % offsets.length];
+                    const targetX = last.x + targetOffset;
+
+                    movingBlock._frames = (movingBlock._frames || 0) + 1;
+                    const prevX = movingBlock._prevX;
+                    movingBlock._prevX = movingBlock.x;
+                    const crossed = prevX !== undefined &&
+                        ((prevX < targetX && movingBlock.x >= targetX) ||
+                         (prevX > targetX && movingBlock.x <= targetX));
+
+                    if (crossed && movingBlock._frames >= 55) {
+                        movingBlock.x = targetX;
+                        drop();
+                    }
+                }
+            }
+        }
+
+        function draw() {
+            ctx.fillStyle = '#050505';
+            ctx.fillRect(0, 0, W, H);
+
+            // Grid
+            ctx.strokeStyle = '#111';
+            ctx.lineWidth = 2;
+            for(let y = 0; y < H * 10; y += 100) {
+                let drawY = H - (y - cameraY % 100);
+                ctx.beginPath();
+                ctx.moveTo(0, drawY);
+                ctx.lineTo(W, drawY);
+                ctx.stroke();
+            }
+
+            blocks.forEach(b => b.draw());
+            if (state === 'PLAY') movingBlock.draw();
+
+            if (perfectFlash > 0) {
+                const flashA = perfectFlash / 12;
+                ctx.fillStyle = `rgba(255, 255, 255, ${flashA * 0.35})`;
+                ctx.fillRect(0, 0, W, H);
+                ctx.save();
+                ctx.globalAlpha = flashA;
+                ctx.shadowBlur = 24;
+                ctx.shadowColor = '#0ff';
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 120px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('PERFECT!', W / 2, 480);
+                ctx.restore();
+            }
+
+            // HUD
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#000';
+            ctx.fillStyle = '#fff';
+            ctx.textAlign = 'center';
+            
+            ctx.font = 'bold 64px sans-serif';
+            ctx.fillText(`HEIGHT: ${height}`, W / 2, 112);
+            
+            ctx.font = 'bold 150px sans-serif';
+            ctx.fillStyle = '#0ff';
+            ctx.fillText(score, W / 2, 250);
+            
+            ctx.font = 'bold 52px sans-serif';
+            ctx.fillStyle = '#fff';
+            ctx.fillText(`BEST: ${best}`, W / 2, 332);
+
+            if (state === 'START') {
+                ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#0ff';
+                ctx.font = 'bold 120px sans-serif';
+                ctx.fillText('STACK SURGE', W / 2, H / 2 - 100);
+                ctx.fillStyle = '#fff';
+                ctx.font = '60px sans-serif';
+                ctx.fillText('TAP TO DROP', W / 2, H / 2 + 50);
+            }
+
+            if (state === 'GAMEOVER') {
+                ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#f0f';
+                ctx.font = 'bold 120px sans-serif';
+                ctx.fillText('GAME OVER', W / 2, H / 2 - 100);
+                ctx.fillStyle = '#fff';
+                ctx.font = '70px sans-serif';
+                ctx.fillText(`HEIGHT: ${height}`, W / 2, H / 2);
+                ctx.font = '50px sans-serif';
+                ctx.fillText('TAP TO RESTART', W / 2, H / 2 + 150);
+            }
+        }
+
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        canvas.addEventListener('mousedown', drop);
+        canvas.addEventListener('touchstart', (e) => { e.preventDefault(); drop(); }, { passive: false });
+        window.addEventListener('keydown', (e) => { if (e.code === 'Space') drop(); });
+
+        if (isDemo) init();
+        else state = 'START';
+        
+        loop();
+    </script>
+</body>
+</html>
